@@ -85,4 +85,6 @@ pip install -e . pytest
 pytest -q
 ```
 
+Read the write-up: [Is your LLM gateway down, or is it just the model?](https://dev.to/jenam977dot/is-your-llm-gateway-down-or-is-it-just-the-model-a-tiny-health-check-cli-5570) (dev.to).
+
 MIT licensed. Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
