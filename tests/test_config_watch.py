@@ -1,4 +1,5 @@
 import json
+import sys
 
 import pytest
 
@@ -38,13 +39,21 @@ def test_parse_config_rejects_bad_input():
             parse_config(cfg)
 
 
-def test_load_config_json_and_toml(tmp_path):
+def test_load_config_json(tmp_path):
     j = tmp_path / "gw.json"
     j.write_text(json.dumps({"endpoints": [{"name": "a", "base_url": "https://a/v1"}]}))
     assert load_config(j)[0].name == "a"
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11),
+                    reason="TOML config needs Python 3.11+ (stdlib tomllib)")
+def test_load_config_toml(tmp_path):
     t = tmp_path / "gw.toml"
     t.write_text('[[endpoints]]\nname = "b"\nbase_url = "https://b/v1"\nmodels = ["auto"]\n')
     assert load_config(t)[0].models == ["auto"]
+
+
+def test_load_config_errors(tmp_path):
     with pytest.raises(ConfigError):
         load_config(tmp_path / "missing.json")
     bad = tmp_path / "gw.yaml"

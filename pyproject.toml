@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-gateway-doctor"
-version = "0.4.0"
+version = "0.5.0"
 description = "Health-check CLI for OpenAI-compatible LLM gateways"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -58,7 +58,7 @@ def classify_error(status: int | None, body: str = "") -> str:
 
 def _request(url, api_key=None, payload=None, timeout=30):
     data = json.dumps(payload).encode() if payload is not None else None
-    headers = {"Content-Type": "application/json", "User-Agent": "llm-gateway-doctor/0.4.0"}
+    headers = {"Content-Type": "application/json", "User-Agent": "llm-gateway-doctor/0.5.0"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     req = urllib.request.Request(url, data=data, headers=headers)
@@ -197,7 +197,7 @@ def _stream_request(url, api_key=None, payload=None, timeout=30):
     """POST with stream=true; measure time-to-first-token. Returns (status, body_or_lines, ttft_ms, total_ms)."""
     data = json.dumps(payload).encode()
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream",
-               "User-Agent": "llm-gateway-doctor/0.4.0"}
+               "User-Agent": "llm-gateway-doctor/0.5.0"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     req = urllib.request.Request(url, data=data, headers=headers)
