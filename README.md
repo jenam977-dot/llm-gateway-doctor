@@ -18,6 +18,8 @@ Zero runtime dependencies — Python 3.10+ standard library only.
 git clone https://github.com/jenam977-dot/llm-gateway-doctor
 cd llm-gateway-doctor
 pip install .
+# PyPI release pending trusted-publisher setup; until then install from GitHub:
+# pip install git+https://github.com/jenam977-dot/llm-gateway-doctor
 ```
 
 ## Use
@@ -26,6 +28,10 @@ pip install .
 export OPENAI_API_KEY=...            # key for YOUR gateway; never commit it
 llm-gateway-doctor --base-url https://your-gateway.example/v1 --model auto
 llm-gateway-doctor --base-url https://your-gateway.example/v1 --model auto --model fast --retries 2
+llm-gateway-doctor --base-url https://your-gateway.example/v1 --model auto --stream  # SSE + TTFT
+llm-gateway-doctor --base-url https://your-gateway.example/v1 --embedding-model text-embedding-3-small
+llm-gateway-doctor --base-url https://your-gateway.example/v1 --model auto --watch 60 --json  # NDJSON rounds
+llm-gateway-doctor --base-url https://your-gateway.example/v1 --model auto --report report.md
 llm-gateway-doctor --base-url https://your-gateway.example/v1 --json   # for CI / cron
 LLM_GATEWAY_BASE_URL=https://your-gateway.example/v1 llm-gateway-doctor --model auto
 ```
