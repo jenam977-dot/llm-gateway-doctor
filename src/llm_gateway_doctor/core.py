@@ -18,15 +18,28 @@ class CheckResult:
     endpoint: str = ""  # config endpoint name; "" for single-gateway runs
 
 
+def _is_quota_error(status: int | None, body: str = "") -> bool:
+    """True when the body classifies as quota (not a plain rate limit).
+
+    The explicit code and the exact space phrases are honoured whatever
+    status wraps them; the bare word "quota" is only trusted on a 429,
+    so e.g. a 401 mentioning quota still classifies as an auth error.
+    """
+    text = (body or "").lower()
+    return ("insufficient_quota" in text or "insufficient quota" in text
+            or "quota exceeded" in text
+            or ("quota" in text and status == 429))
+
+
 def classify_error(status: int | None, body: str = "") -> str:
     """Turn an HTTP status/body into a plain-English next step."""
     text = (body or "").lower()
     # Body signals first: gateways often wrap provider errors in 400/502.
     if "no_providers" in text or "no eligible" in text or "no provider" in text:
         return "no provider configured for model: check provider keys/routing for this model"
-    if "insufficient_quota" in text or "quota" in text and status == 429:
+    if _is_quota_error(status, body):
         return "quota exhausted: check billing/credits for the provider key"
-    if "model_not_found" in text or "does not exist" in text:
+    if "model_not_found" in text or "model not found" in text or "does not exist" in text:
         return "model not found: check the model name against /models"
     if status is None:
         return "network error: check DNS, TLS, firewall and that the gateway is running"
@@ -61,12 +74,18 @@ def _request(url, api_key=None, payload=None, timeout=30):
 
 
 def _request_with_retries(url, api_key=None, payload=None, timeout=30, retries=0, retry_delay=1.0, _sleep=time.sleep):
-    """Retry only transient failures (network, 408, 429, 5xx). Returns attempts used."""
+    """Retry only transient failures (network, 408, 5xx, rate-limit 429).
+
+    A quota-classified 429 is final: retrying cannot restore credits.
+    Returns attempts used.
+    """
     attempts = 0
     while True:
         attempts += 1
         status, body, ms = _request(url, api_key, payload, timeout)
-        transient = status is None or status in (408, 429) or (status is not None and status >= 500)
+        transient = (status is None or status == 408
+                     or (status is not None and status >= 500)
+                     or (status == 429 and not _is_quota_error(status, body)))
         if not transient or attempts > retries:
             return status, body, ms, attempts
         _sleep(retry_delay * attempts)
