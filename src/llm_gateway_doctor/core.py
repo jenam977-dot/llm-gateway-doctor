@@ -148,3 +148,99 @@ def render(results, as_json=False):
     lines.append(f"{'OK' if s['ok'] else 'FAILED'} {s['passed']}/{s['total']} checks passed"
                  f" (slowest {s['max_latency_ms']}ms)")
     return "\n".join(lines)
+
+
+def parse_sse_stream(lines):
+    """Parse OpenAI-style SSE lines -> (chunks, text, done). Pure, testable."""
+    chunks, text, done = 0, [], False
+    for line in lines:
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            done = True
+            continue
+        try:
+            obj = json.loads(data)
+            delta = obj["choices"][0].get("delta", {})
+            content = delta.get("content") or ""
+        except Exception:
+            continue
+        chunks += 1
+        if content:
+            text.append(content)
+    return chunks, "".join(text), done
+
+
+def _stream_request(url, api_key=None, payload=None, timeout=30):
+    """POST with stream=true; measure time-to-first-token. Returns (status, body_or_lines, ttft_ms, total_ms)."""
+    data = json.dumps(payload).encode()
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream",
+               "User-Agent": "llm-gateway-doctor/0.3.0"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    req = urllib.request.Request(url, data=data, headers=headers)
+    start = time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            lines, ttft = [], None
+            for raw in r:
+                line = raw.decode("utf-8", "replace")
+                lines.append(line)
+                if ttft is None and line.strip().startswith("data:") and "[DONE]" not in line:
+                    ttft = (time.perf_counter() - start) * 1000
+            total = (time.perf_counter() - start) * 1000
+            return r.status, lines, (ttft if ttft is not None else total), total
+    except urllib.error.HTTPError as e:
+        total = (time.perf_counter() - start) * 1000
+        return e.code, e.read().decode("utf-8", "replace"), total, total
+    except Exception as e:
+        total = (time.perf_counter() - start) * 1000
+        return None, str(e), total, total
+
+
+def check_streaming(base_url, api_key=None, model=None, timeout=30):
+    """Streaming chat check: SSE chunks, [DONE], TTFT in detail."""
+    base = base_url.rstrip("/")
+    payload = {"model": model, "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
+               "max_tokens": 16, "stream": True}
+    status, body, ttft, total = _stream_request(f"{base}/chat/completions", api_key, payload, timeout)
+    if status != 200 or isinstance(body, str):
+        return CheckResult(f"stream:{model}", False, status, round(total, 1),
+                           classify_error(status, body if isinstance(body, str) else ""))
+    chunks, text, done = parse_sse_stream(body)
+    ok = chunks > 0 and done
+    detail = f"{chunks} chunks, ttft={ttft:.0f}ms, text={text.strip()[:40]!r}" + ("" if done else ", missing [DONE]")
+    return CheckResult(f"stream:{model}", ok, status, round(total, 1), detail)
+
+
+def check_embeddings(base_url, api_key=None, model=None, timeout=30, retries=0, retry_delay=1.0):
+    """Embeddings check: vector present, dimension reported, values numeric."""
+    base = base_url.rstrip("/")
+    payload = {"model": model, "input": "llm-gateway-doctor health check"}
+    status, body, ms, attempts = _request_with_retries(
+        f"{base}/embeddings", api_key, payload, timeout, retries, retry_delay)
+    if status != 200:
+        return CheckResult(f"embeddings:{model}", False, status, round(ms, 1),
+                           classify_error(status, body), attempts)
+    try:
+        vec = json.loads(body)["data"][0]["embedding"]
+        ok = isinstance(vec, list) and len(vec) > 0 and all(isinstance(x, (int, float)) for x in vec[:8])
+        detail = f"dim={len(vec)}" if ok else "embedding missing/not numeric"
+    except Exception:
+        ok, detail = False, "200 but no embedding vector in response"
+    return CheckResult(f"embeddings:{model}", ok, status, round(ms, 1), detail, attempts)
+
+
+def render_markdown(results, title="LLM Gateway Doctor report"):
+    s = summarise(results)
+    lines = [f"# {title}", "",
+             f"**{'OK' if s['ok'] else 'FAILED'}** — {s['passed']}/{s['total']} checks passed, "
+             f"slowest {s['max_latency_ms']}ms", "",
+             "| Check | Result | Status | Latency | Detail |",
+             "|---|---|---|---|---|"]
+    for r in results:
+        detail = str(r.detail).replace("|", "\\|")
+        lines.append(f"| {r.name} | {'PASS' if r.ok else 'FAIL'} | {r.status} | {r.latency_ms}ms | {detail} |")
+    return "\n".join(lines) + "\n"
