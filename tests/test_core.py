@@ -70,3 +70,28 @@ def test_retries_transient_only(monkeypatch):
     monkeypatch.setattr(core, "_request", auth)
     results = core.check_gateway("https://gw.example/v1", retries=3, retry_delay=0)
     assert calls["n"] == 1 and not results[0].ok
+
+
+def test_parse_sse_stream():
+    lines = ['data: {"choices":[{"delta":{"content":"O"}}]}',
+             'data: {"choices":[{"delta":{"content":"K"}}]}', 'data: [DONE]', '']
+    assert core.parse_sse_stream(lines) == (2, "OK", True)
+    assert core.parse_sse_stream(["data: not-json"]) == (0, "", False)
+
+
+def test_streaming_and_embeddings(monkeypatch):
+    monkeypatch.setattr(core, "_stream_request", lambda *a, **k: (
+        200, ['data: {"choices":[{"delta":{"content":"OK"}}]}', 'data: [DONE]'], 120.0, 300.0))
+    r = core.check_streaming("https://gw.example/v1", model="auto")
+    assert r.ok and "ttft=120ms" in r.detail
+    monkeypatch.setattr(core, "_request", lambda *a, **k: (
+        200, '{"data":[{"embedding":[0.1,0.2,0.3]}]}', 9.0))
+    r = core.check_embeddings("https://gw.example/v1", model="emb")
+    assert r.ok and r.detail == "dim=3"
+    monkeypatch.setattr(core, "_request", lambda *a, **k: (404, "model_not_found", 1.0))
+    assert not core.check_embeddings("https://gw.example/v1", model="nope").ok
+
+
+def test_markdown_report():
+    md = core.render_markdown([CheckResult("models", True, 200, 1.0, "5 models")])
+    assert "| models | PASS | 200 |" in md and "1/1" in md
