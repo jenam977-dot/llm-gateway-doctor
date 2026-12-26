@@ -1,0 +1,27 @@
+{
+  "defaults": {
+    "retries": 1,
+    "retry_delay": 2,
+    "timeout": 30
+  },
+  "endpoints": [
+    {
+      "api_key_env": "PROD_GATEWAY_KEY",
+      "base_url": "https://your-gateway.example/v1",
+      "models": [
+        "auto"
+      ],
+      "name": "prod",
+      "stream": true
+    },
+    {
+      "api_key_env": "LOCAL_GATEWAY_KEY",
+      "base_url": "http://localhost:11434/v1",
+      "check_catalog": false,
+      "models": [
+        "llama3"
+      ],
+      "name": "local"
+    }
+  ]
+}

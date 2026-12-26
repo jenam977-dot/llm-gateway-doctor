@@ -1,11 +1,35 @@
 import argparse
+import json
 import os
 import sys
+import time
 
 from . import __version__
-from .core import check_embeddings, check_gateway, check_streaming, render, render_markdown, summarise
-import json
-import time
+from .config import ConfigError, Endpoint, load_config
+from .core import (check_embeddings, check_gateway, check_streaming, render,
+                   render_markdown, render_watch_summary, summarise,
+                   watch_summary)
+
+
+def _split(values):
+    out = []
+    for v in values or []:
+        out += [x.strip() for x in str(v).split(",") if x.strip()]
+    return out
+
+
+def _run_endpoint(ep: Endpoint):
+    key = os.environ.get(ep.api_key_env)
+    results = check_gateway(ep.base_url, key, timeout=ep.timeout, models=ep.models,
+                            retries=max(0, ep.retries),
+                            retry_delay=max(0.0, ep.retry_delay),
+                            check_catalog=ep.check_catalog)
+    if ep.stream:
+        results += [check_streaming(ep.base_url, key, m, ep.timeout) for m in ep.models]
+    for em in ep.embedding_models:
+        results.append(check_embeddings(ep.base_url, key, em, ep.timeout,
+                                        max(0, ep.retries), max(0.0, ep.retry_delay)))
+    return results
 
 
 def main(argv=None):
@@ -13,46 +37,98 @@ def main(argv=None):
         prog="llm-gateway-doctor",
         description="Health-check an OpenAI-compatible LLM gateway: catalogue, "
                     "model presence, chat completion, latency, plain-English errors.")
-    p.add_argument("--base-url", default=os.environ.get("LLM_GATEWAY_BASE_URL"),
+    p.add_argument("--base-url", default=None,
                    help="e.g. https://llm.example.com/v1 (or env LLM_GATEWAY_BASE_URL)")
+    p.add_argument("--config", metavar="FILE",
+                   help="JSON/TOML config with multiple named endpoints "
+                        "(see docs/CONFIG.md); alternative to --base-url")
+    p.add_argument("--endpoint", action="append", default=[], metavar="NAME",
+                   help="with --config, only run this endpoint; repeatable")
     p.add_argument("--model", action="append", default=[],
-                   help="chat-test this model; repeatable, comma-separated allowed")
-    p.add_argument("--api-key-env", default="OPENAI_API_KEY", help="env var holding API key")
-    p.add_argument("--timeout", type=float, default=30)
-    p.add_argument("--retries", type=int, default=0,
+                   help="chat-test this model; repeatable, comma-separated allowed. "
+                        "With --config, overrides every endpoint's models")
+    p.add_argument("--api-key-env", default=None,
+                   help="env var holding API key (default OPENAI_API_KEY)")
+    p.add_argument("--timeout", type=float, default=None)
+    p.add_argument("--retries", type=int, default=None,
                    help="retry transient failures (network/408/429/5xx) this many times")
-    p.add_argument("--retry-delay", type=float, default=1.0, help="base seconds between retries")
-    p.add_argument("--no-catalog-check", action="store_true",
+    p.add_argument("--retry-delay", type=float, default=None,
+                   help="base seconds between retries")
+    p.add_argument("--no-catalog-check", action="store_true", default=None,
                    help="skip checking requested models are listed in /models")
     p.add_argument("--json", action="store_true", help="machine-readable output for CI/cron")
-    p.add_argument("--stream", action="store_true", help="also run a streaming (SSE) chat check per model, with TTFT")
-    p.add_argument("--embedding-model", action="append", default=[], help="embeddings-test this model; repeatable")
-    p.add_argument("--watch", type=float, default=0, metavar="SECONDS", help="repeat checks every N seconds (0 = once)")
-    p.add_argument("--watch-count", type=int, default=0, help="stop after N watch rounds (0 = until Ctrl-C)")
+    p.add_argument("--stream", action=argparse.BooleanOptionalAction, default=None,
+                   help="also run a streaming (SSE) chat check per model, with TTFT")
+    p.add_argument("--embedding-model", action="append", default=[],
+                   help="embeddings-test this model; repeatable")
+    p.add_argument("--watch", type=float, default=0, metavar="SECONDS",
+                   help="repeat checks every N seconds (0 = once); ends with a "
+                        "per-check latency percentile summary")
+    p.add_argument("--watch-count", type=int, default=0,
+                   help="stop after N watch rounds (0 = until Ctrl-C)")
     p.add_argument("--report", metavar="FILE", help="write a Markdown report to FILE (last round)")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     a = p.parse_args(argv)
-    if not a.base_url:
-        p.error("--base-url is required (or set LLM_GATEWAY_BASE_URL)")
-    key = os.environ.get(a.api_key_env)
-    models = []
-    for m in a.model:
-        models += [x.strip() for x in str(m).split(",") if x.strip()]
+
+    if a.config and a.base_url:
+        p.error("--config and --base-url are alternatives; use one")
+    if a.endpoint and not a.config:
+        p.error("--endpoint only makes sense with --config")
+
+    if a.config:
+        try:
+            endpoints = load_config(a.config)
+        except ConfigError as e:
+            p.error(str(e))
+        if a.endpoint:
+            known = {e.name for e in endpoints}
+            unknown = [n for n in a.endpoint if n not in known]
+            if unknown:
+                p.error(f"unknown endpoint(s) {unknown}; config defines {sorted(known)}")
+            endpoints = [e for e in endpoints if e.name in set(a.endpoint)]
+        multi = len(endpoints) > 1 or bool(a.endpoint)
+    else:
+        base_url = a.base_url or os.environ.get("LLM_GATEWAY_BASE_URL")
+        if not base_url:
+            p.error("--base-url is required (or set LLM_GATEWAY_BASE_URL, or use --config)")
+        endpoints = [Endpoint(name="", base_url=base_url)]
+        multi = False
+
+    # CLI flags override config/defaults only when explicitly given.
+    for ep in endpoints:
+        if a.model:
+            ep.models = _split(a.model)
+        if a.embedding_model:
+            ep.embedding_models = _split(a.embedding_model)
+        if a.api_key_env:
+            ep.api_key_env = a.api_key_env
+        if a.timeout is not None:
+            ep.timeout = a.timeout
+        if a.retries is not None:
+            ep.retries = a.retries
+        if a.retry_delay is not None:
+            ep.retry_delay = a.retry_delay
+        if a.stream is not None:
+            ep.stream = a.stream
+        if a.no_catalog_check:
+            ep.check_catalog = False
+
     def one_round():
-        results = check_gateway(a.base_url, key, timeout=a.timeout, models=a.model,
-                                retries=max(0, a.retries), retry_delay=max(0.0, a.retry_delay),
-                                check_catalog=not a.no_catalog_check)
-        if a.stream:
-            results += [check_streaming(a.base_url, key, m, a.timeout) for m in models]
-        for em in a.embedding_model:
-            results.append(check_embeddings(a.base_url, key, em, a.timeout,
-                                            max(0, a.retries), max(0.0, a.retry_delay)))
+        results = []
+        for ep in endpoints:
+            ep_results = _run_endpoint(ep)
+            if multi or a.config:
+                for r in ep_results:
+                    r.endpoint = ep.name
+            results += ep_results
         return results
-    rounds, results = 0, []
+
+    rounds, results, history = 0, [], []
     try:
         while True:
             rounds += 1
             results = one_round()
+            history.append(results)
             if a.watch and a.json:
                 print(json.dumps({"round": rounds, "ok": summarise(results)["ok"],
                                   "summary": summarise(results)}), flush=True)
@@ -63,6 +139,12 @@ def main(argv=None):
             time.sleep(a.watch)
     except KeyboardInterrupt:
         pass
+    if a.watch and history:
+        summary = watch_summary(history)
+        if a.json:
+            print(json.dumps({"watch_summary": summary, "rounds": len(history)}), flush=True)
+        else:
+            print(render_watch_summary(summary), flush=True)
     if a.report and results:
         with open(a.report, "w", encoding="utf-8") as f:
             f.write(render_markdown(results))

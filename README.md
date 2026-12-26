@@ -39,6 +39,8 @@ llm-gateway-doctor --base-url https://your-gateway.example/v1 --model auto --wat
 llm-gateway-doctor --base-url https://your-gateway.example/v1 --model auto --report report.md
 llm-gateway-doctor --base-url https://your-gateway.example/v1 --json   # for CI / cron
 LLM_GATEWAY_BASE_URL=https://your-gateway.example/v1 llm-gateway-doctor --model auto
+llm-gateway-doctor --config gateways.json            # several gateways, one run
+llm-gateway-doctor --config gateways.json --endpoint prod --watch 60  # + p50/p95/p99
 ```
 
 Example output:
@@ -58,7 +60,9 @@ FAILED 0/1 checks passed (slowest 640.1ms)
 ```
 
 Exit code `0` when all checks pass, `1` otherwise — CI and cron friendly.
-See [examples/](examples/) for cron, GitHub Actions and Docker usage, and
+See [examples/](examples/) for cron, GitHub Actions and Docker usage,
+[docs/CONFIG.md](docs/CONFIG.md) for multi-gateway config files,
+[docs/JSON_SCHEMA.md](docs/JSON_SCHEMA.md) for the stable `--json` format, and
 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for what each error means.
 
 ## Options
@@ -66,6 +70,8 @@ See [examples/](examples/) for cron, GitHub Actions and Docker usage, and
 | Flag | Meaning |
 |---|---|
 | `--base-url` | Gateway base URL ending in `/v1` (or env `LLM_GATEWAY_BASE_URL`) |
+| `--config FILE` | JSON/TOML config with multiple named endpoints (keys via `api_key_env` only) |
+| `--endpoint NAME` | With `--config`, run only this endpoint; repeatable |
 | `--model` | Chat-test a model; repeatable, comma-separated allowed |
 | `--api-key-env` | Env var holding the API key (default `OPENAI_API_KEY`) |
 | `--timeout` | Per-request timeout seconds (default 30) |
@@ -73,7 +79,7 @@ See [examples/](examples/) for cron, GitHub Actions and Docker usage, and
 | `--no-catalog-check` | Skip checking models are listed in `/models` |
 | `--stream` | Streaming SSE check: chunks, `[DONE]`, time-to-first-token |
 | `--embedding-model` | Embeddings check: vector presence, dimension, numeric |
-| `--watch SECONDS` / `--watch-count N` | Repeat rounds (NDJSON summaries with `--json`) |
+| `--watch SECONDS` / `--watch-count N` | Repeat rounds (NDJSON with `--json`); ends with per-check p50/p95/p99 latency + success rate |
 | `--report FILE` | Write a Markdown health report |
 | `--json` | Machine-readable output with summary |
 | `--version` | Print version |
@@ -85,6 +91,6 @@ pip install -e . pytest
 pytest -q
 ```
 
-Read the write-up: [Is your LLM gateway down, or is it just the model?](https://dev.to/jenam977dot/is-your-llm-gateway-down-or-is-it-just-the-model-a-tiny-health-check-cli-5570) (dev.to).
-
 MIT licensed. Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Read the write-up: [Is your LLM gateway down, or is it just the model?](https://dev.to/jenam977dot/is-your-llm-gateway-down-or-is-it-just-the-model-a-tiny-health-check-cli-5570) (dev.to).

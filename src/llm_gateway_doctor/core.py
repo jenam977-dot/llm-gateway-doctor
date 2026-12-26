@@ -15,6 +15,7 @@ class CheckResult:
     latency_ms: float
     detail: str
     attempts: int = 1
+    endpoint: str = ""  # config endpoint name; "" for single-gateway runs
 
 
 def classify_error(status: int | None, body: str = "") -> str:
@@ -44,7 +45,7 @@ def classify_error(status: int | None, body: str = "") -> str:
 
 def _request(url, api_key=None, payload=None, timeout=30):
     data = json.dumps(payload).encode() if payload is not None else None
-    headers = {"Content-Type": "application/json", "User-Agent": "llm-gateway-doctor/0.2.0"}
+    headers = {"Content-Type": "application/json", "User-Agent": "llm-gateway-doctor/0.4.0"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     req = urllib.request.Request(url, data=data, headers=headers)
@@ -142,7 +143,7 @@ def render(results, as_json=False):
     if as_json:
         return json.dumps({"ok": summarise(results)["ok"], "summary": summarise(results),
                            "checks": [asdict(r) for r in results]}, indent=2)
-    lines = [f"{'PASS' if r.ok else 'FAIL'} {r.name} status={r.status} {r.latency_ms}ms"
+    lines = [f"{'PASS' if r.ok else 'FAIL'} {f'{r.endpoint}/' if r.endpoint else ''}{r.name} status={r.status} {r.latency_ms}ms"
              f"{f' attempts={r.attempts}' if r.attempts > 1 else ''} {r.detail}" for r in results]
     s = summarise(results)
     lines.append(f"{'OK' if s['ok'] else 'FAILED'} {s['passed']}/{s['total']} checks passed"
@@ -177,7 +178,7 @@ def _stream_request(url, api_key=None, payload=None, timeout=30):
     """POST with stream=true; measure time-to-first-token. Returns (status, body_or_lines, ttft_ms, total_ms)."""
     data = json.dumps(payload).encode()
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream",
-               "User-Agent": "llm-gateway-doctor/0.3.0"}
+               "User-Agent": "llm-gateway-doctor/0.4.0"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     req = urllib.request.Request(url, data=data, headers=headers)
@@ -235,12 +236,76 @@ def check_embeddings(base_url, api_key=None, model=None, timeout=30, retries=0, 
 
 def render_markdown(results, title="LLM Gateway Doctor report"):
     s = summarise(results)
+    multi = any(r.endpoint for r in results)
+    header = "| Endpoint | Check | Result | Status | Latency | Detail |" if multi else \
+        "| Check | Result | Status | Latency | Detail |"
+    sep = "|---|---|---|---|---|---|" if multi else "|---|---|---|---|---|"
     lines = [f"# {title}", "",
              f"**{'OK' if s['ok'] else 'FAILED'}** — {s['passed']}/{s['total']} checks passed, "
-             f"slowest {s['max_latency_ms']}ms", "",
-             "| Check | Result | Status | Latency | Detail |",
-             "|---|---|---|---|---|"]
+             f"slowest {s['max_latency_ms']}ms", "", header, sep]
     for r in results:
         detail = str(r.detail).replace("|", "\\|")
-        lines.append(f"| {r.name} | {'PASS' if r.ok else 'FAIL'} | {r.status} | {r.latency_ms}ms | {detail} |")
+        cells = ([r.endpoint] if multi else []) + \
+            [r.name, "PASS" if r.ok else "FAIL", str(r.status), f"{r.latency_ms}ms", detail]
+        lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
+
+
+def percentile(values, pct: float) -> float:
+    """Linear-interpolation percentile (numpy default method). Empty -> 0.0."""
+    vals = sorted(values)
+    if not vals:
+        return 0.0
+    if len(vals) == 1:
+        return float(vals[0])
+    rank = (pct / 100.0) * (len(vals) - 1)
+    lo = int(rank)
+    hi = min(lo + 1, len(vals) - 1)
+    return vals[lo] + (vals[hi] - vals[lo]) * (rank - lo)
+
+
+def latency_stats(values) -> dict:
+    """count/min/mean/p50/p95/p99/max for a latency sample list (ms)."""
+    vals = [float(v) for v in values]
+    if not vals:
+        return {"count": 0, "min_ms": 0.0, "mean_ms": 0.0, "p50_ms": 0.0,
+                "p95_ms": 0.0, "p99_ms": 0.0, "max_ms": 0.0}
+    r = lambda x: round(x, 1)
+    return {"count": len(vals), "min_ms": r(min(vals)),
+            "mean_ms": r(sum(vals) / len(vals)),
+            "p50_ms": r(percentile(vals, 50)), "p95_ms": r(percentile(vals, 95)),
+            "p99_ms": r(percentile(vals, 99)), "max_ms": r(max(vals))}
+
+
+def watch_summary(rounds_results) -> dict:
+    """Aggregate watch rounds -> per-check latency percentiles + success rate.
+
+    Keyed by ``endpoint/name`` (or just ``name``). Zero-latency checks
+    (catalogue lookups) count toward success rate but not latency stats,
+    since they make no request of their own.
+    """
+    lat: dict[str, list[float]] = {}
+    ok: dict[str, list[bool]] = {}
+    for results in rounds_results:
+        for r in results:
+            key = f"{r.endpoint}/{r.name}" if r.endpoint else r.name
+            ok.setdefault(key, []).append(bool(r.ok))
+            if r.latency_ms:
+                lat.setdefault(key, []).append(r.latency_ms)
+    out = {}
+    for key in ok:
+        stats = latency_stats(lat.get(key, []))
+        stats["rounds"] = len(ok[key])
+        stats["success_rate"] = round(sum(ok[key]) / len(ok[key]), 4)
+        out[key] = stats
+    return out
+
+
+def render_watch_summary(summary: dict) -> str:
+    lines = ["watch summary (latency across rounds):"]
+    for key, s in summary.items():
+        lines.append(
+            f"  {key} rounds={s['rounds']} success={s['success_rate']:.0%} "
+            f"p50={s['p50_ms']}ms p95={s['p95_ms']}ms p99={s['p99_ms']}ms "
+            f"max={s['max_ms']}ms")
+    return "\n".join(lines)
