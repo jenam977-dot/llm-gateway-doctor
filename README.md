@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/jenam977-dot/llm-gateway-doctor/actions/workflows/ci.yml/badge.svg)](https://github.com/jenam977-dot/llm-gateway-doctor/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/llm-gateway-doctor.svg)](https://pypi.org/project/llm-gateway-doctor/)
 
 Health-check any OpenAI-compatible LLM gateway from the terminal: model
 catalogue, whether your models are actually listed, chat completion, latency,
@@ -15,12 +16,16 @@ Zero runtime dependencies — Python 3.10+ standard library only.
 ## Install
 
 ```bash
-git clone https://github.com/jenam977-dot/llm-gateway-doctor
-cd llm-gateway-doctor
-pip install .
-# PyPI release pending trusted-publisher setup; until then install from GitHub:
-# pip install git+https://github.com/jenam977-dot/llm-gateway-doctor
+pip install llm-gateway-doctor
 ```
+
+Or run without installing permanently:
+
+```bash
+pipx run llm-gateway-doctor --base-url https://your-gateway.example/v1 --model auto
+```
+
+From source: `git clone https://github.com/jenam977-dot/llm-gateway-doctor && cd llm-gateway-doctor && pip install .`
 
 ## Use
 
@@ -66,6 +71,10 @@ See [examples/](examples/) for cron, GitHub Actions and Docker usage, and
 | `--timeout` | Per-request timeout seconds (default 30) |
 | `--retries` / `--retry-delay` | Retry transient failures (network/408/429/5xx) |
 | `--no-catalog-check` | Skip checking models are listed in `/models` |
+| `--stream` | Streaming SSE check: chunks, `[DONE]`, time-to-first-token |
+| `--embedding-model` | Embeddings check: vector presence, dimension, numeric |
+| `--watch SECONDS` / `--watch-count N` | Repeat rounds (NDJSON summaries with `--json`) |
+| `--report FILE` | Write a Markdown health report |
 | `--json` | Machine-readable output with summary |
 | `--version` | Print version |
 
